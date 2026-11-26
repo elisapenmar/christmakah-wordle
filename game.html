@@ -80,6 +80,7 @@
   #win h2 { margin: 0 0 6px; font-size: 22px; }
   #win p { margin: 0; font-size: 15px; }
   #win .word { color: var(--accent2); font-weight: 700; letter-spacing: 1px; }
+  #win .final { margin-top: 10px; font-size: 13px; color: #cdddcf; line-height: 1.45; }
   @keyframes pop { from { transform: scale(.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 
   #keyboard {
@@ -115,8 +116,9 @@
   <div id="board"></div>
   <div id="msg"></div>
   <div id="win">
-    <h2>🎁 You found it!</h2>
-    <p>The gift is at the <span class="word" id="winword"></span>.</p>
+    <h2>🎁 You've solved it!</h2>
+    <p>Your gift is at the <span class="word" id="winword"></span>.</p>
+    <p class="final">You have all you need for the final puzzle. I hope you kept all the ones that came before.</p>
   </div>
   <div id="gate" style="display:none">
     <h2>No puzzle here</h2>
@@ -359,8 +361,9 @@
   // ------------------------------------------------------------------- //
   // Rendering
   // ------------------------------------------------------------------- //
-  function makeRow(letters, statuses) {
-    // letters: array over SLOTS (may be partial/empty); statuses: optional
+  function makeRow(letters, statuses, animate) {
+    // letters: array over SLOTS (may be partial/empty); statuses: optional;
+    // animate: play the flip reveal (only for a freshly submitted row).
     var row = document.createElement("div");
     row.className = "row";
     var idx = 0;
@@ -373,8 +376,11 @@
         var ch = letters[idx] || "";
         if (ch) { t.textContent = ch; t.classList.add("filled"); }
         if (statuses) {
-          t.classList.add(statuses[idx], "reveal");
-          t.style.animationDelay = (idx * 0.15) + "s";
+          t.classList.add(statuses[idx]);
+          if (animate) {
+            t.classList.add("reveal");
+            t.style.animationDelay = (idx * 0.15) + "s";
+          }
         }
         g.appendChild(t);
         idx++;
@@ -384,24 +390,27 @@
     return row;
   }
 
+  var animateRow = null;  // index of the row to flip (set once on submit)
+
   function render() {
     boardEl.innerHTML = "";
     keyState = {};
     // submitted rows
-    guesses.forEach(function (gstr) {
+    guesses.forEach(function (gstr, i) {
       var letters = gstr.split("");
       var statuses = W.score(gstr, ANSWER);
-      boardEl.appendChild(makeRow(letters, statuses));
+      boardEl.appendChild(makeRow(letters, statuses, i === animateRow));
       // accumulate keyboard colors
-      for (var i = 0; i < letters.length; i++) {
-        upgradeKey(letters[i], statuses[i]);
+      for (var j = 0; j < letters.length; j++) {
+        upgradeKey(letters[j], statuses[j]);
       }
     });
     if (!solved) {
       // active input row
       var letters = current.split("");
-      boardEl.appendChild(makeRow(letters, null));
+      boardEl.appendChild(makeRow(letters, null, false));
     }
+    animateRow = null;  // only animate once, right after submit
     paintKeyboard();
     if (solved) showWin();
   }
@@ -449,6 +458,7 @@
     var statuses = W.score(current, ANSWER);
     solved = statuses.every(function (s) { return s === "correct"; });
     current = "";
+    animateRow = guesses.length - 1;  // flip only the row just submitted
     save();
     render();
   }
