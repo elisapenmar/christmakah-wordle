@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#121213">
+<title>Christmakah Wordle</title>
+<style>
+  :root {
+    --bg: #121213;
+    --tile-border: #3a3a3c;
+    --tile-border-filled: #565758;
+    --text: #ffffff;
+    --correct: #538d4e;
+    --present: #b59f3b;
+    --absent: #3a3a3c;
+    --key-bg: #818384;
+    --accent: #c62828;
+    --accent2: #2e7d32;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Helvetica Neue", Arial, sans-serif;
+    overscroll-behavior: none;
+  }
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  header {
+    flex: 0 0 auto; text-align: center; padding: 8px 10px 6px;
+    border-bottom: 1px solid var(--tile-border);
+  }
+  header h1 {
+    margin: 0; font-size: 20px; letter-spacing: .5px; font-weight: 700;
+  }
+  header h1 .hol { color: var(--accent); }
+  header h1 .hol2 { color: var(--accent2); }
+  header .sub { margin: 2px 0 0; font-size: 11px; color: #a0a0a0; }
+
+  main {
+    flex: 1 1 auto; display: flex; flex-direction: column;
+    align-items: center; justify-content: flex-start;
+    overflow-y: auto; padding: 10px 8px;
+  }
+  #board {
+    display: flex; flex-direction: column; gap: 6px; margin: 0 auto;
+    width: 100%; max-width: 560px; align-items: center;
+  }
+  .row { display: flex; gap: 14px; justify-content: center; flex-wrap: nowrap; }
+  .group { display: flex; gap: 5px; }
+  .tile {
+    width: var(--tile, 48px); height: var(--tile, 48px);
+    border: 2px solid var(--tile-border);
+    display: flex; align-items: center; justify-content: center;
+    font-size: calc(var(--tile, 48px) * 0.5); font-weight: 700;
+    text-transform: uppercase; line-height: 1; color: var(--text);
+    user-select: none; transition: transform .1s ease;
+  }
+  .tile.filled { border-color: var(--tile-border-filled); }
+  .tile.pop { transform: scale(1.08); }
+  .tile.correct { background: var(--correct); border-color: var(--correct); }
+  .tile.present { background: var(--present); border-color: var(--present); }
+  .tile.absent  { background: var(--absent);  border-color: var(--absent); }
+  .tile.reveal { animation: flip .5s ease forwards; }
+  @keyframes flip {
+    0% { transform: rotateX(0); }
+    50% { transform: rotateX(90deg); }
+    100% { transform: rotateX(0); }
+  }
+
+  #msg {
+    min-height: 20px; margin: 10px 0 0; font-size: 13px; font-weight: 600;
+    color: #e0e0e0; text-align: center;
+  }
+  #win {
+    display: none; margin-top: 12px; text-align: center;
+    padding: 14px 18px; border: 2px solid var(--accent2); border-radius: 10px;
+    background: #16261a; max-width: 420px;
+  }
+  #win.show { display: block; animation: pop .4s ease; }
+  #win h2 { margin: 0 0 6px; font-size: 22px; }
+  #win p { margin: 0; font-size: 15px; }
+  #win .word { color: var(--accent2); font-weight: 700; letter-spacing: 1px; }
+  @keyframes pop { from { transform: scale(.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+  #keyboard {
+    flex: 0 0 auto; padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    max-width: 560px; width: 100%; margin: 0 auto;
+  }
+  .krow { display: flex; justify-content: center; gap: 6px; margin-bottom: 6px; }
+  .key {
+    height: 52px; min-width: 30px; flex: 1 1 auto; border: 0; border-radius: 4px;
+    background: var(--key-bg); color: var(--text); font-size: 13px;
+    font-weight: 700; text-transform: uppercase; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; padding: 0;
+  }
+  .key.wide { flex: 1.5 1 auto; font-size: 11px; }
+  .key.correct { background: var(--correct); }
+  .key.present { background: var(--present); }
+  .key.absent  { background: var(--absent); }
+  .key:active { opacity: .7; }
+
+  #gate {
+    margin: auto; text-align: center; padding: 30px; max-width: 360px;
+  }
+  #gate h2 { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="hol">Christmakah</span> <span class="hol2">Wordle</span></h1>
+  <p class="sub" id="sub">Guess the hidden gift location</p>
+</header>
+
+<main>
+  <div id="board"></div>
+  <div id="msg"></div>
+  <div id="win">
+    <h2>🎁 You found it!</h2>
+    <p>The gift is at the <span class="word" id="winword"></span>.</p>
+  </div>
+  <div id="gate" style="display:none">
+    <h2>No puzzle here</h2>
+    <p>Scan one of the Christmakah cards to open its puzzle.</p>
+  </div>
+</main>
+
+<div id="keyboard"></div>
+
+<script>
+/*
+ * Christmakah Wordle — pure engine (no DOM).
+ *
+ * Single source of truth for scoring and token handling. This file is both:
+ *   - unit-tested directly with `node --test wordle.test.js`, and
+ *   - inlined verbatim into game.html by build.py (replacing the
+ *     /*__WORDLE_JS__*\/ placeholder), so the browser runs the exact same code.
+ *
+ * It must therefore stay DOM-free and dependency-free.
+ */
+(function (root) {
+  "use strict";
+
+  // Shared obfuscation key. Must match XOR_KEY in build.py. This only hides the
+  // answer from a casual glance at the QR URL — it is not security.
+  var XOR_KEY = "christmakah2026";
+
+  // ----------------------------------------------------------------------- //
+  // Scoring
+  // ----------------------------------------------------------------------- //
+
+  /**
+   * Standard Wordle two-pass scoring over the concatenated non-space letters.
+   * Both guess and answer are compared case-insensitively; spaces are ignored
+   * (multi-word answers score as one continuous letter string).
+   *
+   * Returns an array of "correct" | "present" | "absent", one per guess letter.
+   */
+  function score(guess, answer) {
+    var g = letters(guess);
+    var a = letters(answer);
+    var n = g.length;
+    var result = new Array(n).fill("absent");
+
+    // Remaining answer-letter counts, consumed as we assign colors.
+    var counts = Object.create(null);
+    for (var i = 0; i < a.length; i++) {
+      counts[a[i]] = (counts[a[i]] || 0) + 1;
+    }
+
+    // Pass 1: exact matches (green) consume a count.
+    for (var j = 0; j < n; j++) {
+      if (a[j] !== undefined && g[j] === a[j]) {
+        result[j] = "correct";
+        counts[g[j]] -= 1;
+      }
+    }
+
+    // Pass 2: present (yellow) only while a count remains, else absent (gray).
+    for (var k = 0; k < n; k++) {
+      if (result[k] === "correct") continue;
+      var ch = g[k];
+      if (counts[ch] > 0) {
+        result[k] = "present";
+        counts[ch] -= 1;
+      }
+    }
+
+    return result;
+  }
+
+  /** Uppercase A–Z letters only, as an array (drops spaces/punctuation). */
+  function letters(s) {
+    return String(s).toUpperCase().replace(/[^A-Z]/g, "").split("");
+  }
+
+  /** Split an answer into display word-groups, e.g. "chess table" -> 2 groups. */
+  function wordGroups(answer) {
+    return String(answer)
+      .toUpperCase()
+      .split(/\s+/)
+      .filter(function (w) { return w.length > 0; });
+  }
+
+  /** Total number of letter tiles across all groups. */
+  function letterCount(answer) {
+    return letters(answer).length;
+  }
+
+  // ----------------------------------------------------------------------- //
+  // Token encode/decode (base64url of XOR'd JSON)
+  // ----------------------------------------------------------------------- //
+
+  function utf8Bytes(str) {
+    if (typeof TextEncoder !== "undefined") {
+      return Array.from(new TextEncoder().encode(str));
+    }
+    // Node / fallback.
+    return Array.from(Buffer.from(str, "utf-8"));
+  }
+
+  function bytesToUtf8(bytes) {
+    if (typeof TextDecoder !== "undefined") {
+      return new TextDecoder().decode(new Uint8Array(bytes));
+    }
+    return Buffer.from(bytes).toString("utf-8");
+  }
+
+  function xor(bytes) {
+    var key = utf8Bytes(XOR_KEY);
+    var out = new Array(bytes.length);
+    for (var i = 0; i < bytes.length; i++) {
+      out[i] = bytes[i] ^ key[i % key.length];
+    }
+    return out;
+  }
+
+  function b64urlEncode(bytes) {
+    var bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    var b64 = typeof btoa !== "undefined"
+      ? btoa(bin)
+      : Buffer.from(bytes).toString("base64");
+    return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function b64urlDecode(str) {
+    var b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    if (typeof atob !== "undefined") {
+      var bin = atob(b64);
+      var bytes = new Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    }
+    return Array.from(Buffer.from(b64, "base64"));
+  }
+
+  /** { answer, title } -> opaque token string. */
+  function encodeToken(obj) {
+    var json = JSON.stringify({ a: obj.answer, t: obj.title });
+    return b64urlEncode(xor(utf8Bytes(json)));
+  }
+
+  /** token string -> { answer, title }. Throws on malformed input. */
+  function decodeToken(token) {
+    var json = bytesToUtf8(xor(b64urlDecode(String(token).trim())));
+    var parsed = JSON.parse(json);
+    return { answer: parsed.a, title: parsed.t };
+  }
+
+  var api = {
+    XOR_KEY: XOR_KEY,
+    score: score,
+    letters: letters,
+    wordGroups: wordGroups,
+    letterCount: letterCount,
+    encodeToken: encodeToken,
+    decodeToken: decodeToken,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  } else {
+    root.Wordle = api;
+  }
+})(typeof self !== "undefined" ? self : this);
+
+</script>
+<script>
+(function () {
+  "use strict";
+  var W = window.Wordle;
+
+  // ------------------------------------------------------------------- //
+  // Load puzzle from URL fragment.
+  // ------------------------------------------------------------------- //
+  var token = (location.hash || "").replace(/^#/, "");
+  var puzzle = null;
+  try {
+    if (token) puzzle = W.decodeToken(token);
+  } catch (e) { puzzle = null; }
+
+  if (!puzzle || !puzzle.answer) {
+    document.getElementById("board").style.display = "none";
+    document.getElementById("keyboard").style.display = "none";
+    document.getElementById("gate").style.display = "block";
+    return;
+  }
+
+  var ANSWER = puzzle.answer;
+  var GROUPS = W.wordGroups(ANSWER);          // ["CHESS","TABLE"]
+  var SLOTS = W.letterCount(ANSWER);          // total letter tiles
+  if (puzzle.title) document.title = puzzle.title;
+
+  // Scale tiles so the whole guess (all groups + gaps) fits on one line.
+  var INTRA_GAP = 5;   // px between tiles within a group (CSS .group gap)
+  var INTER_GAP = 14;  // px between word groups (CSS .row gap)
+  function sizeTiles() {
+    var intra = GROUPS.reduce(function (s, g) { return s + (g.length - 1) * INTRA_GAP; }, 0);
+    var inter = (GROUPS.length - 1) * INTER_GAP;
+    var maxW = Math.min(window.innerWidth - 16, 560);
+    var size = Math.floor((maxW - intra - inter) / SLOTS);
+    size = Math.max(24, Math.min(56, size));
+    document.documentElement.style.setProperty("--tile", size + "px");
+  }
+  sizeTiles();
+  window.addEventListener("resize", sizeTiles);
+
+  // ------------------------------------------------------------------- //
+  // State  (persisted per-token in localStorage)
+  // ------------------------------------------------------------------- //
+  var STORE_KEY = "christmakah-wordle:" + token;
+  var guesses = [];     // array of submitted guess strings (letters only)
+  var current = "";     // in-progress guess (letters only, no spaces)
+  var solved = false;
+
+  (function load() {
+    try {
+      var raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return;
+      var data = JSON.parse(raw);
+      if (data && Array.isArray(data.guesses)) {
+        guesses = data.guesses;
+        solved = !!data.solved;
+      }
+    } catch (e) {}
+  })();
+
+  function save() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({ guesses: guesses, solved: solved }));
+    } catch (e) {}
+  }
+
+  var boardEl = document.getElementById("board");
+  var msgEl = document.getElementById("msg");
+  var keyState = {}; // letter -> best status
+
+  // ------------------------------------------------------------------- //
+  // Rendering
+  // ------------------------------------------------------------------- //
+  function makeRow(letters, statuses) {
+    // letters: array over SLOTS (may be partial/empty); statuses: optional
+    var row = document.createElement("div");
+    row.className = "row";
+    var idx = 0;
+    GROUPS.forEach(function (group) {
+      var g = document.createElement("div");
+      g.className = "group";
+      for (var i = 0; i < group.length; i++) {
+        var t = document.createElement("div");
+        t.className = "tile";
+        var ch = letters[idx] || "";
+        if (ch) { t.textContent = ch; t.classList.add("filled"); }
+        if (statuses) {
+          t.classList.add(statuses[idx], "reveal");
+          t.style.animationDelay = (idx * 0.15) + "s";
+        }
+        g.appendChild(t);
+        idx++;
+      }
+      row.appendChild(g);
+    });
+    return row;
+  }
+
+  function render() {
+    boardEl.innerHTML = "";
+    keyState = {};
+    // submitted rows
+    guesses.forEach(function (gstr) {
+      var letters = gstr.split("");
+      var statuses = W.score(gstr, ANSWER);
+      boardEl.appendChild(makeRow(letters, statuses));
+      // accumulate keyboard colors
+      for (var i = 0; i < letters.length; i++) {
+        upgradeKey(letters[i], statuses[i]);
+      }
+    });
+    if (!solved) {
+      // active input row
+      var letters = current.split("");
+      boardEl.appendChild(makeRow(letters, null));
+    }
+    paintKeyboard();
+    if (solved) showWin();
+  }
+
+  var RANK = { absent: 0, present: 1, correct: 2 };
+  function upgradeKey(letter, status) {
+    var cur = keyState[letter];
+    if (cur === undefined || RANK[status] > RANK[cur]) keyState[letter] = status;
+  }
+
+  function flash(text) {
+    msgEl.textContent = text;
+    clearTimeout(flash._t);
+    flash._t = setTimeout(function () { msgEl.textContent = ""; }, 1400);
+  }
+
+  function showWin() {
+    document.getElementById("winword").textContent = ANSWER.toUpperCase();
+    document.getElementById("win").classList.add("show");
+  }
+
+  // ------------------------------------------------------------------- //
+  // Input
+  // ------------------------------------------------------------------- //
+  function addLetter(ch) {
+    if (solved || current.length >= SLOTS) return;
+    current += ch.toUpperCase();
+    render();
+    popLast();
+  }
+  function popLast() {
+    var tiles = boardEl.lastChild.querySelectorAll(".tile.filled");
+    var t = tiles[tiles.length - 1];
+    if (t) { t.classList.add("pop"); setTimeout(function () { t.classList.remove("pop"); }, 100); }
+  }
+  function backspace() {
+    if (solved) return;
+    current = current.slice(0, -1);
+    render();
+  }
+  function submit() {
+    if (solved) return;
+    if (current.length < SLOTS) { flash("Not enough letters"); return; }
+    guesses.push(current);
+    var statuses = W.score(current, ANSWER);
+    solved = statuses.every(function (s) { return s === "correct"; });
+    current = "";
+    save();
+    render();
+  }
+
+  // On-screen keyboard
+  var ROWS = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+  var kb = document.getElementById("keyboard");
+  function buildKeyboard() {
+    kb.innerHTML = "";
+    ROWS.forEach(function (rowStr, ri) {
+      var kr = document.createElement("div");
+      kr.className = "krow";
+      if (ri === 2) kr.appendChild(specialKey("enter", "Enter", submit));
+      rowStr.split("").forEach(function (ch) {
+        var b = document.createElement("button");
+        b.className = "key";
+        b.textContent = ch;
+        b.dataset.letter = ch;
+        b.addEventListener("click", function () { addLetter(ch); });
+        kr.appendChild(b);
+      });
+      if (ri === 2) kr.appendChild(specialKey("back", "⌫", backspace));
+      kb.appendChild(kr);
+    });
+  }
+  function specialKey(id, label, fn) {
+    var b = document.createElement("button");
+    b.className = "key wide";
+    b.textContent = label;
+    b.addEventListener("click", fn);
+    return b;
+  }
+  function paintKeyboard() {
+    kb.querySelectorAll(".key[data-letter]").forEach(function (b) {
+      b.classList.remove("correct", "present", "absent");
+      var st = keyState[b.dataset.letter];
+      if (st) b.classList.add(st);
+    });
+  }
+
+  // Physical keyboard
+  document.addEventListener("keydown", function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "Enter") { submit(); e.preventDefault(); }
+    else if (e.key === "Backspace") { backspace(); e.preventDefault(); }
+    else if (/^[a-zA-Z]$/.test(e.key)) { addLetter(e.key); }
+  });
+
+  buildKeyboard();
+  render();
+})();
+</script>
+</body>
+</html>
