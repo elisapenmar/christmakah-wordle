@@ -312,6 +312,7 @@
   var ANSWER = puzzle.answer;
   var GROUPS = W.wordGroups(ANSWER);          // ["CHESS","TABLE"]
   var SLOTS = W.letterCount(ANSWER);          // total letter tiles
+  var MULTI = GROUPS.length > 1;              // multi-word -> staged play
   if (puzzle.title) document.title = puzzle.title;
 
   // Scale tiles so the whole guess (all groups + gaps) fits on one line.
@@ -329,102 +330,132 @@
   window.addEventListener("resize", sizeTiles);
 
   // ------------------------------------------------------------------- //
-  // State  (persisted per-token in localStorage)
+  // State — one guess-list per word. Multi-word answers are played in stages:
+  // solve word 1, then word 2, ...; only when all are solved are they shown
+  // together. Persisted per-token in localStorage.
   // ------------------------------------------------------------------- //
   var STORE_KEY = "christmakah-wordle:" + token;
-  var guesses = [];     // array of submitted guess strings (letters only)
-  var current = "";     // in-progress guess (letters only, no spaces)
-  var solved = false;
+  var stages = GROUPS.map(function () { return []; });  // stages[i] = guesses for word i
+  var current = "";                                     // in-progress guess for the active word
 
   (function load() {
     try {
-      var raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return;
-      var data = JSON.parse(raw);
-      if (data && Array.isArray(data.guesses)) {
-        guesses = data.guesses;
-        solved = !!data.solved;
+      var data = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+      if (data && Array.isArray(data.stages) && data.stages.length === GROUPS.length) {
+        stages = data.stages;
       }
     } catch (e) {}
   })();
 
   function save() {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({ guesses: guesses, solved: solved }));
-    } catch (e) {}
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ stages: stages })); } catch (e) {}
   }
+
+  function wordSolved(i) { return stages[i].indexOf(GROUPS[i]) !== -1; }
+  function currentStage() {
+    for (var i = 0; i < GROUPS.length; i++) if (!wordSolved(i)) return i;
+    return GROUPS.length;  // every word solved
+  }
+  function fullySolved() { return currentStage() === GROUPS.length; }
+  function activeWord() { return GROUPS[currentStage()] || ""; }
 
   var boardEl = document.getElementById("board");
   var msgEl = document.getElementById("msg");
-  var keyState = {}; // letter -> best status
+  var subEl = document.getElementById("sub");
+  var keyState = {};                    // letter -> best status (current word only)
+  var RANK = { absent: 0, present: 1, correct: 2 };
 
   // ------------------------------------------------------------------- //
   // Rendering
   // ------------------------------------------------------------------- //
-  function makeRow(letters, statuses, animate) {
-    // letters: array over SLOTS (may be partial/empty); statuses: optional;
-    // animate: play the flip reveal (only for a freshly submitted row).
-    var row = document.createElement("div");
-    row.className = "row";
-    var idx = 0;
-    GROUPS.forEach(function (group) {
-      var g = document.createElement("div");
-      g.className = "group";
-      for (var i = 0; i < group.length; i++) {
-        var t = document.createElement("div");
-        t.className = "tile";
-        var ch = letters[idx] || "";
-        if (ch) { t.textContent = ch; t.classList.add("filled"); }
-        if (statuses) {
-          t.classList.add(statuses[idx]);
-          if (animate) {
-            t.classList.add("reveal");
-            t.style.animationDelay = (idx * 0.15) + "s";
-          }
-        }
-        g.appendChild(t);
-        idx++;
-      }
+  function tile(ch, status, animate, delayIdx) {
+    var t = document.createElement("div");
+    t.className = "tile";
+    if (ch) { t.textContent = ch; t.classList.add("filled"); }
+    if (status) {
+      t.classList.add(status);
+      if (animate) { t.classList.add("reveal"); t.style.animationDelay = (delayIdx * 0.15) + "s"; }
+    }
+    return t;
+  }
+
+  // A single word as a .row with one .group of fixed length.
+  function wordRow(word, letters, statuses, animate) {
+    var row = document.createElement("div"); row.className = "row";
+    var g = document.createElement("div"); g.className = "group";
+    for (var i = 0; i < word.length; i++) {
+      g.appendChild(tile(letters[i] || "", statuses ? statuses[i] : null, animate, i));
+    }
+    row.appendChild(g);
+    return row;
+  }
+
+  // All words together, all green (the final "both together" reveal).
+  function fullRow() {
+    var row = document.createElement("div"); row.className = "row";
+    GROUPS.forEach(function (word) {
+      var g = document.createElement("div"); g.className = "group";
+      for (var i = 0; i < word.length; i++) g.appendChild(tile(word[i], "correct", false, i));
       row.appendChild(g);
     });
     return row;
   }
 
-  var animateRow = null;  // index of the row to flip (set once on submit)
-
-  function render() {
-    boardEl.innerHTML = "";
-    keyState = {};
-    // submitted rows
-    guesses.forEach(function (gstr, i) {
-      var letters = gstr.split("");
-      var statuses = W.score(gstr, ANSWER);
-      boardEl.appendChild(makeRow(letters, statuses, i === animateRow));
-      // accumulate keyboard colors
-      for (var j = 0; j < letters.length; j++) {
-        upgradeKey(letters[j], statuses[j]);
-      }
-    });
-    if (!solved) {
-      // active input row
-      var letters = current.split("");
-      boardEl.appendChild(makeRow(letters, null, false));
-    }
-    animateRow = null;  // only animate once, right after submit
-    paintKeyboard();
-    if (solved) showWin();
-  }
-
-  var RANK = { absent: 0, present: 1, correct: 2 };
   function upgradeKey(letter, status) {
     var cur = keyState[letter];
     if (cur === undefined || RANK[status] > RANK[cur]) keyState[letter] = status;
   }
 
+  var animateRow = null;  // { stage, index } of the row to flip, set once on submit
+
+  function render() {
+    boardEl.innerHTML = "";
+    keyState = {};
+    var stage = currentStage();
+
+    if (fullySolved()) {
+      boardEl.appendChild(fullRow());       // both words together
+      updateSub(stage);
+      paintKeyboard();
+      showWin();
+      animateRow = null;
+      return;
+    }
+
+    // Already-solved earlier words: a compact green row each, for context.
+    for (var s = 0; s < stage; s++) {
+      var w = GROUPS[s];
+      var greens = w.split("").map(function () { return "correct"; });
+      boardEl.appendChild(wordRow(w, w.split(""), greens, false));
+    }
+
+    // Current word: its guess history, then the active input row.
+    var word = GROUPS[stage];
+    stages[stage].forEach(function (gstr, i) {
+      var statuses = W.score(gstr, word);
+      var anim = animateRow && animateRow.stage === stage && animateRow.index === i;
+      boardEl.appendChild(wordRow(word, gstr.split(""), statuses, anim));
+      for (var j = 0; j < gstr.length; j++) upgradeKey(gstr[j], statuses[j]);
+    });
+    boardEl.appendChild(wordRow(word, current.split(""), null, false));
+
+    animateRow = null;
+    updateSub(stage);
+    paintKeyboard();
+  }
+
+  function updateSub(stage) {
+    if (!MULTI) { subEl.textContent = "Guess the hidden gift location"; return; }
+    var n = GROUPS.length;
+    subEl.textContent = fullySolved()
+      ? n + "-word answer — solved!"
+      : n + "-word answer · word " + (stage + 1) + " of " + n;
+  }
+
   function flash(text) {
     msgEl.textContent = text;
     clearTimeout(flash._t);
-    flash._t = setTimeout(function () { msgEl.textContent = ""; }, 1400);
+    flash._t = setTimeout(function () { msgEl.textContent = ""; }, 1600);
   }
 
   function showWin() {
@@ -436,7 +467,7 @@
   // Input
   // ------------------------------------------------------------------- //
   function addLetter(ch) {
-    if (solved || current.length >= SLOTS) return;
+    if (fullySolved() || current.length >= activeWord().length) return;
     current += ch.toUpperCase();
     render();
     popLast();
@@ -447,20 +478,24 @@
     if (t) { t.classList.add("pop"); setTimeout(function () { t.classList.remove("pop"); }, 100); }
   }
   function backspace() {
-    if (solved) return;
+    if (fullySolved()) return;
     current = current.slice(0, -1);
     render();
   }
   function submit() {
-    if (solved) return;
-    if (current.length < SLOTS) { flash("Not enough letters"); return; }
-    guesses.push(current);
-    var statuses = W.score(current, ANSWER);
-    solved = statuses.every(function (s) { return s === "correct"; });
+    if (fullySolved()) return;
+    var stage = currentStage();
+    var word = GROUPS[stage];
+    if (current.length < word.length) { flash("Not enough letters"); return; }
+    stages[stage].push(current);
+    animateRow = { stage: stage, index: stages[stage].length - 1 };  // flip the new row
+    var solvedThisWord = (current === word);
     current = "";
-    animateRow = guesses.length - 1;  // flip only the row just submitted
     save();
     render();
+    if (solvedThisWord && MULTI && !fullySolved()) {
+      flash("Word " + (stage + 1) + " done — now word " + (stage + 2) + " of " + GROUPS.length + "!");
+    }
   }
 
   // On-screen keyboard
